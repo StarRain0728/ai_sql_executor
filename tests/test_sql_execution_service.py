@@ -183,7 +183,9 @@ class TestExecuteSqlSecurityBoundary:
         ))
         assert service._sql_permission_service.calls[0]["skip_permission"] is True
 
-    def test_permission_denied_is_raised_and_never_executed(self):
+    def test_permission_denied_is_raised_and_never_executed(self, monkeypatch):
+        monkeypatch.setattr(svc_module.DatabaseClientFactory, "get_client",
+                            lambda _: pytest.fail("权限拒绝时不应获取客户端"))
         denied = TablePermissionDeniedError(
             table_names=["orders"], datasource_id="ds-1", user_code="u1", sql="select * from orders",
         )

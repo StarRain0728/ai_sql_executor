@@ -2,6 +2,7 @@ from typing import Any
 
 import clickhouse_connect
 from clients.base import DatabaseClient
+from clients.parameters import driver_sql
 from models.model import DatasourceConfig
 
 import logging
@@ -28,8 +29,10 @@ class ClickHouseClient(DatabaseClient):
         )
 
     def execute(self, sql: str, params: list | None = None) -> tuple[list[str], list[dict[str, Any]]]:
-        # clickhouse_connect 原生支持 parameters（? 占位符）：值在驱动层绑定，不拼接文本
-        result = self._client.query(sql, parameters=params) if params else self._client.query(sql)
+        if params:
+            result = self._client.query(driver_sql(sql, "clickhouse", len(params)), parameters=params)
+        else:
+            result = self._client.query(sql)
         rows: list[dict[str, Any]] = []
         for row in result.result_rows:
             item: dict[str, Any] = {}

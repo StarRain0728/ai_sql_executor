@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from repositories.entities import TablePermissionEntity, TableEntity
@@ -12,36 +12,18 @@ class TablePermissionRepository:
         if not table_names:
             return []
 
-        unique_table_names = sorted(set[str](table_names))
-
-        table_id_stmt = select(TableEntity.id, TableEntity.table_name).where(
+        requested = set(table_names)
+        permission = TablePermissionEntity
+        authorized_ids = select(permission.table_id).where(
+            permission.datasource_id == datasource_id,
+            or_(
+                and_(permission.principal_type == "user", permission.principal_id == user_code),
+                and_(permission.principal_type == "dept", permission.principal_id == dept_id),
+            ),
+        )
+        authorized_names = select(TableEntity.table_name).where(
             TableEntity.datasource_id == datasource_id,
-            TableEntity.table_name.in_(unique_table_names)
+            TableEntity.table_name.in_(requested),
+            TableEntity.id.in_(authorized_ids),
         )
-
-        table_rows = self._session.execute(table_id_stmt).fetchall()
-        table_name_by_id = {table_id: table_name for table_id, table_name in table_rows}
-
-        if not table_name_by_id:
-            return unique_table_names
-
-        stmt_user = select(TablePermissionEntity.table_id).where(
-            TablePermissionEntity.principal_id == user_code,
-            TablePermissionEntity.datasource_id == datasource_id,
-            TablePermissionEntity.principal_type == "user",
-            TablePermissionEntity.table_id.in_(table_name_by_id.keys())
-        )
-
-        stmt_dept = select(TablePermissionEntity.table_id).where(
-            TablePermissionEntity.principal_id == dept_id,
-            TablePermissionEntity.datasource_id == datasource_id,
-            TablePermissionEntity.principal_type == "dept",
-            TablePermissionEntity.table_id.in_(table_name_by_id.keys())
-        )
-
-        authorized_table_ids_by_user = self._session.scalars(stmt_user).all()
-        authorized_table_ids_by_dept = self._session.scalars(stmt_dept).all()
-        authorized_table_ids = set(authorized_table_ids_by_user) | set(authorized_table_ids_by_dept)
-        authorized_table_names = [table_name_by_id[table_id] for table_id in authorized_table_ids]
-
-        return sorted([name for name in unique_table_names if name not in authorized_table_names])
+        return sorted(requested.difference(self._session.scalars(authorized_names)))

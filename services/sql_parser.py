@@ -5,6 +5,7 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp, ParseError
+from sqlglot.dialects.clickhouse import ClickHouse
 
 from core.exceptions import SqlValidationError, AppError
 from models.model import TableInfo, ColumnInfo
@@ -13,6 +14,14 @@ import logging
 from utils.json_utils import to_json_default
 
 logger = logging.getLogger(__name__)
+
+
+class _ClickHouseGenerator(ClickHouse.Generator):
+    def placeholder_sql(self, expression: exp.Placeholder) -> str:
+        # SQLGlot 默认会把匿名 ? 输出为 {?: }，保留位置参数直到驱动绑定。
+        if not expression.this and not expression.args.get("kind"):
+            return "?"
+        return super().placeholder_sql(expression)
 
 
 class SqlParser:
@@ -110,6 +119,11 @@ class SqlParser:
                     reason=f"禁止使用表函数: {table_node.sql(dialect=self._dialect)}",
                 )
 
+    def _render_sql(self) -> str:
+        if self._dialect == "clickhouse" and self._tree.find(exp.Placeholder):
+            return _ClickHouseGenerator(dialect=self._dialect).generate(self._tree)
+        return self._tree.sql(dialect=self._dialect)
+
     def add_limit(self, max_limit: int) -> SqlParser:
         """
         向SQL查询添加或更新LIMIT限制。
@@ -140,7 +154,7 @@ class SqlParser:
         # 设置或更新LIMIT值
         if hasattr(outer, "set"):
             outer.set("limit", exp.Limit(expression=exp.Literal.number(max_limit)))
-            self._sql = self._tree.sql(dialect=self._dialect)
+            self._sql = self._render_sql()
 
         return self
 
@@ -173,6 +187,15 @@ class SqlParser:
         columns_alias_mapping = {}
         # CTE 引用的名字与别名（小写）：列归属解析时同样剔除，避免为 CTE 建伪表项
         cte_qualifiers: set[str] = set()
+        # 派生表别名（小写）：FROM (SELECT ...) t 在 AST 中是 exp.Subquery 而非 exp.Table，
+        # 别名 t 不是物理表。其限定列（t.col）若不在别名映射里，会被兜底建成伪表项
+        # table_entries['t']，随后被当成物理表参与表级权限校验 → 误报
+        # `Table t permission denied`。列归属解析时必须剔除。
+        derived_qualifiers: set[str] = {
+            str(sub.alias).lower()
+            for sub in self._tree.find_all(exp.Subquery)
+            if isinstance(sub.alias, str) and sub.alias
+        }
 
         # 遍历AST树中的所有表节点，收集表信息
         for node in self._tree.find_all(exp.Table):
@@ -199,6 +222,9 @@ class SqlParser:
                 if alias:
                     table_alias_mapping[alias] = name
 
+        # 物理表别名集合（小写）：派生表别名与物理表别名重名时，物理表优先，不能误剔除
+        physical_aliases: set[str] = {str(k).lower() for k in table_alias_mapping}
+
         # 遍历AST树中的所有节点，收集列别名信息
         for node in self._tree.walk():
             if not isinstance(node, exp.Alias):
@@ -215,6 +241,10 @@ class SqlParser:
                 table_name = table_alias_mapping.get(table, table)
                 # CTE 限定列不归属任何物理表，跳过
                 if table_name and table_name.lower() in cte_qualifiers:
+                    continue
+                # 派生表限定列不归属任何物理表，跳过（物理表别名优先，防同名遮蔽）
+                if table_name and table_name.lower() in derived_qualifiers \
+                        and not (table and table.lower() in physical_aliases):
                     continue
                 # 提取列别名
                 col_alias = node.alias if isinstance(node.alias, str) else ""
@@ -237,6 +267,10 @@ class SqlParser:
 
             # CTE 限定列不归属任何物理表，跳过
             if table_name and table_name.lower() in cte_qualifiers:
+                continue
+            # 派生表限定列不归属任何物理表，跳过（物理表别名优先，防同名遮蔽）
+            if table_name and table_name.lower() in derived_qualifiers \
+                    and not (table and table.lower() in physical_aliases):
                 continue
 
             table_entry = table_entries.setdefault(
@@ -344,7 +378,7 @@ class SqlParser:
             self._process_select_node(select_node, normalized_rules)
 
         # 更新SQL字符串，反映重写后的结果
-        self._sql = self._tree.sql(dialect=self._dialect)
+        self._sql = self._render_sql()
 
         return self
 

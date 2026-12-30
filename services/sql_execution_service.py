@@ -45,8 +45,6 @@ class SqlExecutionService:
             # 获取数据源配置
             datasource_config: DatasourceConfig = self._datasource_service.get_datasource_by_name(
                 sql_execute_param.datasource_name)
-            # 获取client
-            client = DatabaseClientFactory.get_client(datasource_config)
             # 获取所有表规则
             table_rules = self._table_rule_service.build_rules_by_datasource_id(datasource_id=datasource_config.id)
             # 初始化parser
@@ -67,6 +65,7 @@ class SqlExecutionService:
                                                           skip_permission=sql_execute_param.skip_permission)
 
             # 获取执行器
+            client = DatabaseClientFactory.get_client(datasource_config)
             executor = self._executor_factory.create(datasource_config.datasource_type, client)
             # 执行结果（params 非空时按 ? 占位符参数绑定：审核/行级规则改写作用于占位符版 SQL，
             # 真实值只在驱动层绑定，杜绝拼接注入）

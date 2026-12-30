@@ -154,6 +154,41 @@ class TestCteExclusion:
         assert self._physical_tables(parser) == {"t1"}
 
 
+class TestDerivedTableExclusion:
+    """派生表别名不得进入血缘：FROM (SELECT ...) t 的 t 不是物理表。
+
+    否则 t 被建成伪表项，表级权限校验查不到授权 → 误报 `Table t permission denied`。
+    """
+
+    @staticmethod
+    def _physical_tables(parser):
+        return {t.name for t in parser.ref_table_columns if t.name}
+
+    def test_derived_alias_not_in_lineage(self):
+        parser = _parse("select t.a from (select d.a from t1 d) t").parse_lineage()
+        assert self._physical_tables(parser) == {"t1"}
+
+    def test_derived_alias_with_column_aliases(self):
+        # 外层列带别名且限定到派生表别名：不得为 t 建伪表项
+        parser = _parse("select t.a as x, t.b as y from "
+                        "(select d.a, d.b from t1 d group by d.a, d.b) t").parse_lineage()
+        assert self._physical_tables(parser) == {"t1"}
+
+    def test_derived_join_physical_both_collected(self):
+        parser = _parse("select x.a from (select a from t1) x "
+                        "join t2 on x.a = t2.a").parse_lineage()
+        assert self._physical_tables(parser) == {"t1", "t2"}
+
+    def test_nested_derived_tables_excluded(self):
+        parser = _parse("select y.a from (select t.a from "
+                        "(select a from t1) t) y").parse_lineage()
+        assert self._physical_tables(parser) == {"t1"}
+
+    def test_derived_alias_case_insensitive(self):
+        parser = _parse("select T.a from (select a from t1) t").parse_lineage()
+        assert self._physical_tables(parser) == {"t1"}
+
+
 class TestRewriteCteReference:
     """行级规则注入：CTE 引用不注入，受限物理表在 CTE 体内照常注入。"""
 
